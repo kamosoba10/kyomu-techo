@@ -6265,7 +6265,15 @@ function renderAttendGrid() {
   const range = getTermDateRange(term);
   const slots = getLessonSlotsForSubject(subject, range.start, range.end);
   const bySeat = countAbsencesBySeatUntil(subject, range.end || null);
-  const bySeatAll = countAbsencesForSubjectBySeat(subject); /* 全学期累計 */
+  /* 前学期までの累計: 現在学期より前の学期があればその期末日まで、なければ空 */
+  const terms = getConfiguredTerms();
+  const curIdx = terms.indexOf(term);
+  let bySeatPrev = null;
+  if (curIdx > 0) {
+    const prevTerm = terms[curIdx - 1];
+    const prevRange = getTermDateRange(prevTerm);
+    if (prevRange.end) bySeatPrev = countAbsencesBySeatUntil(subject, prevRange.end);
+  }
   if (!slots.length) {
     wrap.innerHTML = `<div class="help">この学期（${term}）に実施済みの「${escapeHtml(subject)}」の授業はありません。</div>`;
     return;
@@ -6318,9 +6326,9 @@ function renderAttendGrid() {
   for (let n = cfg.start; n <= cfg.end; n++) {
     const banding = (rowIdx % 2 === 0) ? 'att-row-a' : 'att-row-b';
     const fifth = ((rowIdx + 1) % 5 === 0) ? ' att-row-fifth' : '';
-    const allCnt = bySeatAll[n] || 0;
+    const prevCnt = bySeatPrev ? (bySeatPrev[n] || 0) : 0;
     html += `<tr class="${banding}${fifth}"><td class="att-seat">${n}</td>` +
-      `<td class="att-all-total">${allCnt > 0 ? allCnt : ''}</td>`;
+      `<td class="att-all-total">${bySeatPrev && prevCnt > 0 ? prevCnt : ''}</td>`;
     slots.forEach(sl => {
       const seats = (((state.attendance || {})[sl.date] || {})[sl.period] || {})[subject] || {};
       const st = seats[n] || '';
