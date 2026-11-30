@@ -401,6 +401,9 @@
   .att-grid td.att-late { color: #ef6c00; font-weight: 700; }
   .att-grid td.att-infirmary { color: #6a1b9a; font-weight: 700; }
   .att-grid td.att-total { background: #fff3e0; font-weight: 700; }
+  .att-grid td.att-all-total { color: #777; font-weight: 600; font-size: 10px; background: #f0f0f0; }
+  .att-grid tbody tr.att-row-a td.att-all-total { background-color: #f0f0f0; }
+  .att-grid tbody tr.att-row-b td.att-all-total { background-color: #e8e8e8; }
   .att-grid td.att-weekend { background: #f0f0f0; color: #999; }
   .att-grid td.att-holiday { background: #ffe9e9; color: #c62828; }
   /* 4段ヘッダ: 月/日/曜日/時限 */
@@ -6262,6 +6265,7 @@ function renderAttendGrid() {
   const range = getTermDateRange(term);
   const slots = getLessonSlotsForSubject(subject, range.start, range.end);
   const bySeat = countAbsencesBySeatUntil(subject, range.end || null);
+  const bySeatAll = countAbsencesForSubjectBySeat(subject); /* 全学期累計 */
   if (!slots.length) {
     wrap.innerHTML = `<div class="help">この学期（${term}）に実施済みの「${escapeHtml(subject)}」の授業はありません。</div>`;
     return;
@@ -6277,7 +6281,7 @@ function renderAttendGrid() {
   });
   let html = '<table class="att-grid"><thead>';
   /* 月行: colspan でグループ化 */
-  const monthRow = ['<th class="att-seat-head" rowspan="4"></th>'];
+  const monthRow = ['<th class="att-seat-head" rowspan="4"></th><th class="att-seat-head" rowspan="4"></th>'];
   monthGroups.forEach(g => {
     monthRow.push(`<th class="att-hd-month" colspan="${g.count}">${g.month}月</th>`);
   });
@@ -6314,7 +6318,9 @@ function renderAttendGrid() {
   for (let n = cfg.start; n <= cfg.end; n++) {
     const banding = (rowIdx % 2 === 0) ? 'att-row-a' : 'att-row-b';
     const fifth = ((rowIdx + 1) % 5 === 0) ? ' att-row-fifth' : '';
-    html += `<tr class="${banding}${fifth}"><td class="att-seat">${n}</td>`;
+    const allCnt = bySeatAll[n] || 0;
+    html += `<tr class="${banding}${fifth}"><td class="att-seat">${n}</td>` +
+      `<td class="att-all-total">${allCnt > 0 ? allCnt : ''}</td>`;
     slots.forEach(sl => {
       const seats = (((state.attendance || {})[sl.date] || {})[sl.period] || {})[subject] || {};
       const st = seats[n] || '';
@@ -6324,7 +6330,8 @@ function renderAttendGrid() {
       else if (st === 'infirmary') { cls = 'att-infirmary'; ch = '保'; }
       html += `<td class="${cls}">${ch}</td>`;
     });
-    html += `<td class="att-total">${bySeat[n] || 0}</td></tr>`;
+    const termCnt = bySeat[n] || 0;
+    html += `<td class="att-total">${termCnt > 0 ? termCnt : ''}</td></tr>`;
     rowIdx++;
   }
   html += '</tbody></table>';
