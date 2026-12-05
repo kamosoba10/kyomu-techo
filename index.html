@@ -2505,7 +2505,9 @@
       </div>
       <div id="attInfoGrid" class="att-reg-grid" style="margin-top:8px;"></div>
       <div class="btn-row" style="margin-top:10px;">
-        <button class="btn secondary" id="attInfoEdit">この日の登録を編集（考査名・備考）</button>
+        <button class="btn" id="attInfoRegister">登録</button>
+        <button class="btn secondary" id="attInfoEdit">考査名・備考を編集</button>
+        <span id="attInfoRegState" style="font-size:12px; color:var(--muted); align-self:center;"></span>
       </div>
     </div>
   </div>
@@ -6085,6 +6087,7 @@ function setAttStatus(date, period, subject, seatNo, status) {
 
 /* ========== 欠席登録ポップアップ ========== */
 let _recAttendCtx = { date:'', period:0, subject:'' };
+let _recAttendDraft = {}; /* seatNo -> status（空なら変更なし） */
 function openRecAttendPanel() {
   const subject = ($('#recSubject').value || '').trim();
   const date = $('#recDate').value;
@@ -6093,11 +6096,18 @@ function openRecAttendPanel() {
   if (!date || !period) { toast('日付・時限が指定されていません'); return; }
   ensureAbsenceConfig();
   _recAttendCtx = { date, period, subject };
+  _recAttendDraft = {};
   $('#recAttendSubj').textContent = subject;
   const bg = $('#attendModalBg');
   if (bg) bg.classList.add('show');
   renderRecAttendGrid(date, period, subject);
   updateRecAttendRegState();
+}
+/* 現在表示用のステータス（ドラフトがあればドラフト、なければ state.attendance） */
+function getDraftSeatStatus(draft, date, period, subject, seatNo) {
+  return Object.prototype.hasOwnProperty.call(draft, seatNo)
+    ? draft[seatNo]
+    : getAttStatus(date, period, subject, seatNo);
 }
 function updateRecAttendRegState() {
   const { date, period, subject } = _recAttendCtx;
@@ -6105,12 +6115,16 @@ function updateRecAttendRegState() {
   const st = $('#recAttendRegState');
   if (!btn || !st) return;
   const registered = isAttRegistered(date, period, subject);
+  const hasDraft = Object.keys(_recAttendDraft).length > 0;
   btn.textContent = registered ? '登録解除' : '登録';
   btn.classList.toggle('secondary', registered);
-  st.textContent = registered ? '登録済み（出席簿・CSVの対象）' : '未登録（出席簿・CSVの対象外）';
-  st.style.color = registered ? '#2e7d32' : 'var(--muted)';
+  st.textContent = registered
+    ? (hasDraft ? '登録済み（未保存の変更あり）' : '登録済み')
+    : (hasDraft ? '未登録（「登録」で反映）' : '未登録');
+  st.style.color = registered ? '#2e7d32' : (hasDraft ? '#c62828' : 'var(--muted)');
 }
 function closeRecAttendPanel() {
+  _recAttendDraft = {}; /* ドラフト破棄 */
   const bg = $('#attendModalBg');
   if (bg) bg.classList.remove('show');
 }
@@ -6124,12 +6138,50 @@ function closeRecAttendPanel() {
   if (reg) reg.addEventListener('click', () => {
     const { date, period, subject } = _recAttendCtx;
     if (!date || !period || !subject) return;
-    const now = isAttRegistered(date, period, subject);
-    setAttRegistered(date, period, subject, !now);
+    const wasRegistered = isAttRegistered(date, period, subject);
+    if (wasRegistered) {
+      /* 登録解除: ドラフトを破棄し、state.attendance のこのコマ分も削除 */
+      if (!confirm('このコマの欠席登録を解除します（この日のこの授業の欠席データがクリアされます）。よろしいですか？')) return;
+      if (state.attendance[date] && state.attendance[date][period] && state.attendance[date][period][subject]) {
+        delete state.attendance[date][period][subject];
+        if (!Object.keys(state.attendance[date][period]).length) delete state.attendance[date][period];
+        if (!Object.keys(state.attendance[date]).length) delete state.attendance[date];
+      }
+      setAttRegistered(date, period, subject, false);
+      _recAttendDraft = {};
+      save();
+      renderRecAttendGrid(date, period, subject);
+      updateRecAttendRegState();
+      try { renderAttend(); updateAttendBadge(); } catch(e) {}
+      toast('登録を解除しました');
+      return;
+    }
+    /* 登録: ドラフトを state.attendance に反映 → 閾値チェック → 保存 */
+    const warnings = [];
+    Object.entries(_recAttendDraft).forEach(([snStr, status]) => {
+      const seatNo = parseInt(snStr);
+      const beforeBy = countAbsencesForSubjectBySeat(subject);
+      const before = beforeBy[seatNo] || 0;
+      setAttStatus(date, period, subject, seatNo, status);
+      if (status === 'absent' || status === 'infirmary') {
+        const afterBy = countAbsencesForSubjectBySeat(subject);
+        const after = afterBy[seatNo] || 0;
+        const warn = checkAbsenceThreshold(subject, after, before);
+        if (warn) warnings.push({ seat: seatNo, count: after, warn });
+      }
+    });
+    setAttRegistered(date, period, subject, true);
+    _recAttendDraft = {};
     save();
+    renderRecAttendGrid(date, period, subject);
     updateRecAttendRegState();
-    try { renderAttend(); } catch(e) {}
-    toast(now ? '登録を解除しました' : '欠席を登録しました');
+    try { renderAttend(); updateAttendBadge(); } catch(e) {}
+    if (warnings.length) {
+      alert(warnings.map(w =>
+        `【警告（レベル${w.warn.level+1}）】\n${subject} No.${w.seat}: 欠席${w.count}回\n閾値=${w.warn.threshold}回\n${w.warn.message}`
+      ).join('\n\n'));
+    }
+    toast('欠席を登録しました');
   });
 })();
 function renderRecAttendGrid(date, period, subject) {
@@ -6141,7 +6193,7 @@ function renderRecAttendGrid(date, period, subject) {
   }
   let html = '';
   for (let n = cfg.start; n <= cfg.end; n++) {
-    const st = getAttStatus(date, period, subject, n);
+    const st = getDraftSeatStatus(_recAttendDraft, date, period, subject, n);
     const cls = st === 'absent' ? 'st-absent' : st === 'late' ? 'st-late' : st === 'infirmary' ? 'st-infirmary' : '';
     const label = st === 'absent' ? '欠' : st === 'late' ? '遅' : st === 'infirmary' ? '保' : '';
     html += `<button type="button" class="att-reg-seat ${cls}" data-seat="${n}"><span class="seat-num">${n}</span><span class="seat-lbl">${label||'&nbsp;'}</span></button>`;
@@ -6150,23 +6202,11 @@ function renderRecAttendGrid(date, period, subject) {
   wrap.querySelectorAll('.att-reg-seat').forEach(btn => {
     btn.addEventListener('click', () => {
       const seatNo = parseInt(btn.dataset.seat);
-      const cur = getAttStatus(date, period, subject, seatNo);
+      const cur = getDraftSeatStatus(_recAttendDraft, date, period, subject, seatNo);
       const next = cycleAttendanceStatus(cur);
-      const before = countAbsencesForSubject(subject);
-      setAttStatus(date, period, subject, seatNo, next);
-      save();
+      _recAttendDraft[seatNo] = next;
       renderRecAttendGrid(date, period, subject);
-      /* 閾値到達チェック: この生徒の累計で判断 */
-      if (next === 'absent' || next === 'infirmary') {
-        const bySeat = countAbsencesForSubjectBySeat(subject);
-        const newCount = bySeat[seatNo] || 0;
-        /* 旧カウント = 新カウント - 1 の想定（この1回で増えた） */
-        const warn = checkAbsenceThreshold(subject, newCount, newCount - 1);
-        if (warn) {
-          alert(`【警告（レベル${warn.level+1}）】\n${subject} No.${seatNo}: 欠席${newCount}回\n閾値=${warn.threshold}回\n\n${warn.message}`);
-          try { updateAttendBadge(); } catch(e) {}
-        }
-      }
+      updateRecAttendRegState();
     });
   });
 }
@@ -6260,17 +6300,14 @@ function setAttRegistered(date, period, subject, val) {
   else delete state.attendanceRegistered[k];
 }
 
-/* あるクラスの「登録済み授業」を (date,period) ペアで取得（昇順） */
+/* あるクラスの「実施済み授業」を (date,period) ペアで取得（昇順） */
 function getLessonSlotsForSubject(subject, rangeStart, rangeEnd) {
   const out = [];
-  const reg = state.attendanceRegistered || {};
-  Object.keys(reg).forEach(k => {
-    const [date, pStr, subj] = k.split('|');
-    if (subj !== subject) return;
-    if (!date || !pStr) return;
-    if (rangeStart && date < rangeStart) return;
-    if (rangeEnd && date > rangeEnd) return;
-    out.push({ date, period: parseInt(pStr) });
+  (state.records || []).forEach(r => {
+    if (!r.done || r.subject !== subject || !r.date || !r.period) return;
+    if (rangeStart && r.date < rangeStart) return;
+    if (rangeEnd && r.date > rangeEnd) return;
+    out.push({ date: r.date, period: r.period });
   });
   out.sort((a,b) => a.date.localeCompare(b.date) || a.period - b.period);
   return out;
@@ -6604,7 +6641,9 @@ function setAttMeta(date, period, subject, meta) {
 }
 
 let _attAddCtx = { date: '', period: 0, subject: '' };
+let _attAddDraft = {};
 function openAttAddModal({ date, period, subject }) {
+  _attAddDraft = {};
   const subj = subject || _attendState.subject;
   if (!subj) { toast('まず授業（クラス）を選択してください'); return; }
   const cfg = (state.seatConfig || {})[subj];
@@ -6637,17 +6676,19 @@ function openAttAddModal({ date, period, subject }) {
   renderAttAddGrid();
   $('#attAddModalBg').classList.add('show');
 }
-function closeAttAddModal() { $('#attAddModalBg').classList.remove('show'); }
+function closeAttAddModal() { _attAddDraft = {}; $('#attAddModalBg').classList.remove('show'); }
 function renderAttAddGrid() {
   const { date, period, subject } = _attAddCtx;
   const d = $('#attAddDate').value || date;
   const p = parseInt($('#attAddPeriod').value) || period;
+  /* 日付・時限が変わったらドラフトも破棄（別コマ扱い） */
+  if (d !== _attAddCtx.date || p !== _attAddCtx.period) _attAddDraft = {};
   _attAddCtx.date = d; _attAddCtx.period = p;
   const cfg = (state.seatConfig || {})[subject];
   const wrap = $('#attAddGrid');
   let html = '';
   for (let n = cfg.start; n <= cfg.end; n++) {
-    const st = getAttStatus(d, p, subject, n);
+    const st = getDraftSeatStatus(_attAddDraft, d, p, subject, n);
     const cls = st === 'absent' ? 'st-absent' : st === 'late' ? 'st-late' : st === 'infirmary' ? 'st-infirmary' : '';
     const label = st === 'absent' ? '欠' : st === 'late' ? '遅' : st === 'infirmary' ? '保' : '';
     html += `<button type="button" class="att-reg-seat ${cls}" data-seat="${n}"><span class="seat-num">${n}</span><span class="seat-lbl">${label||'&nbsp;'}</span></button>`;
@@ -6656,17 +6697,10 @@ function renderAttAddGrid() {
   wrap.querySelectorAll('.att-reg-seat').forEach(btn => {
     btn.addEventListener('click', () => {
       const seatNo = parseInt(btn.dataset.seat);
-      const cur = getAttStatus(d, p, subject, seatNo);
+      const cur = getDraftSeatStatus(_attAddDraft, d, p, subject, seatNo);
       const next = cycleAttendanceStatus(cur);
-      setAttStatus(d, p, subject, seatNo, next);
-      save();
+      _attAddDraft[seatNo] = next;
       renderAttAddGrid();
-      if (next === 'absent' || next === 'infirmary') {
-        const bySeat = countAbsencesForSubjectBySeat(subject);
-        const nc = bySeat[seatNo] || 0;
-        const warn = checkAbsenceThreshold(subject, nc, nc - 1);
-        if (warn) { alert(`【警告（レベル${warn.level+1}）】\n${subject} No.${seatNo}: 欠席${nc}回\n閾値=${warn.threshold}回\n\n${warn.message}`); try { updateAttendBadge(); } catch(e) {} }
-      }
     });
   });
 }
@@ -6693,11 +6727,29 @@ function renderAttAddGrid() {
     }
     const note = $('#attAddNote').value.trim();
     setAttMeta(date, period, subject, { examId, customExam, note });
-    /* 出席簿・CSV の対象に加える: attendanceRegistered フラグを立てる */
+    /* ドラフトを state.attendance に反映して閾値チェック */
+    const warnings = [];
+    Object.entries(_attAddDraft).forEach(([snStr, status]) => {
+      const seatNo = parseInt(snStr);
+      const before = (countAbsencesForSubjectBySeat(subject)[seatNo]) || 0;
+      setAttStatus(date, period, subject, seatNo, status);
+      if (status === 'absent' || status === 'infirmary') {
+        const after = (countAbsencesForSubjectBySeat(subject)[seatNo]) || 0;
+        const warn = checkAbsenceThreshold(subject, after, before);
+        if (warn) warnings.push({ seat: seatNo, count: after, warn });
+      }
+    });
     setAttRegistered(date, period, subject, true);
+    _attAddDraft = {};
     save();
     renderAttend();
     closeAttAddModal();
+    if (warnings.length) {
+      alert(warnings.map(w =>
+        `【警告（レベル${w.warn.level+1}）】\n${subject} No.${w.seat}: 欠席${w.count}回\n閾値=${w.warn.threshold}回\n${w.warn.message}`
+      ).join('\n\n'));
+    }
+    try { updateAttendBadge(); } catch(e) {}
     toast('登録しました');
   });
   const del_ = $('#attAddDel'); if (del_) del_.addEventListener('click', () => {
@@ -6723,7 +6775,11 @@ function renderAttAddGrid() {
 })();
 
 /* ========== 日付欄タップで 備考/考査情報 表示 ========== */
+let _attInfoCtx = { date: '', period: 0, subject: '' };
+let _attInfoDraft = {};
 function openAttInfoModal(date, period, subject) {
+  _attInfoCtx = { date, period, subject };
+  _attInfoDraft = {};
   const meta = getAttMeta(date, period, subject);
   const ep = meta.examId ? (state.examPeriods || []).find(x => x.id === meta.examId) : null;
   const examName = meta.customExam || (ep && ep.name) || '';
@@ -6734,6 +6790,7 @@ function openAttInfoModal(date, period, subject) {
   if (!examName && !meta.note) html += `<div style="color:var(--muted); margin-top:6px;">備考・考査名は未登録。下のボタンから編集できます。</div>`;
   $('#attInfoBody').innerHTML = html;
   renderAttInfoGrid(date, period, subject);
+  updateAttInfoRegState();
   $('#attInfoModalBg').classList.add('show');
   const editBtn = $('#attInfoEdit');
   editBtn.onclick = () => {
@@ -6741,8 +6798,26 @@ function openAttInfoModal(date, period, subject) {
     openAttAddModal({ date, period, subject });
   };
 }
+function updateAttInfoRegState() {
+  const { date, period, subject } = _attInfoCtx;
+  const btn = $('#attInfoRegister');
+  const st = $('#attInfoRegState');
+  if (!btn || !st) return;
+  const registered = isAttRegistered(date, period, subject);
+  const hasDraft = Object.keys(_attInfoDraft).length > 0;
+  btn.textContent = registered ? '登録解除' : '登録';
+  btn.classList.toggle('secondary', registered);
+  st.textContent = registered
+    ? (hasDraft ? '登録済み（未保存の変更あり）' : '登録済み')
+    : (hasDraft ? '未登録（「登録」で反映）' : '未登録');
+  st.style.color = registered ? '#2e7d32' : (hasDraft ? '#c62828' : 'var(--muted)');
+}
+function closeAttInfoModal() {
+  _attInfoDraft = {};
+  $('#attInfoModalBg').classList.remove('show');
+}
 
-/* 情報ポップアップ内の座席グリッド（タップで出欠登録） */
+/* 情報ポップアップ内の座席グリッド（タップで出欠登録ドラフト） */
 function renderAttInfoGrid(date, period, subject) {
   const wrap = $('#attInfoGrid');
   if (!wrap) return;
@@ -6753,7 +6828,7 @@ function renderAttInfoGrid(date, period, subject) {
   }
   let html = '';
   for (let n = cfg.start; n <= cfg.end; n++) {
-    const st = getAttStatus(date, period, subject, n);
+    const st = getDraftSeatStatus(_attInfoDraft, date, period, subject, n);
     const cls = st === 'absent' ? 'st-absent' : st === 'late' ? 'st-late' : st === 'infirmary' ? 'st-infirmary' : '';
     const label = st === 'absent' ? '欠' : st === 'late' ? '遅' : st === 'infirmary' ? '保' : '';
     html += `<button type="button" class="att-reg-seat ${cls}" data-seat="${n}"><span class="seat-num">${n}</span><span class="seat-lbl">${label||'&nbsp;'}</span></button>`;
@@ -6762,25 +6837,60 @@ function renderAttInfoGrid(date, period, subject) {
   wrap.querySelectorAll('.att-reg-seat').forEach(btn => {
     btn.addEventListener('click', () => {
       const seatNo = parseInt(btn.dataset.seat);
-      const cur = getAttStatus(date, period, subject, seatNo);
+      const cur = getDraftSeatStatus(_attInfoDraft, date, period, subject, seatNo);
       const next = cycleAttendanceStatus(cur);
-      setAttStatus(date, period, subject, seatNo, next);
-      save();
+      _attInfoDraft[seatNo] = next;
       renderAttInfoGrid(date, period, subject);
-      /* 一覧側も更新 */
-      try { renderAttendGrid(); renderAttendWarnings(); } catch(e) {}
-      if (next === 'absent' || next === 'infirmary') {
-        const bySeat = countAbsencesForSubjectBySeat(subject);
-        const nc = bySeat[seatNo] || 0;
-        const warn = checkAbsenceThreshold(subject, nc, nc - 1);
-        if (warn) { alert(`【警告（レベル${warn.level+1}）】\n${subject} No.${seatNo}: 欠席${nc}回\n閾値=${warn.threshold}回\n\n${warn.message}`); try { updateAttendBadge(); } catch(e) {} }
-      }
+      updateAttInfoRegState();
     });
   });
 }
 (function bindAttInfo() {
-  const c = $('#attInfoClose'); if (c) c.addEventListener('click', () => $('#attInfoModalBg').classList.remove('show'));
-  const bg = $('#attInfoModalBg'); if (bg) bg.addEventListener('click', e => { if (e.target.id === 'attInfoModalBg') $('#attInfoModalBg').classList.remove('show'); });
+  const c = $('#attInfoClose'); if (c) c.addEventListener('click', closeAttInfoModal);
+  const bg = $('#attInfoModalBg'); if (bg) bg.addEventListener('click', e => { if (e.target.id === 'attInfoModalBg') closeAttInfoModal(); });
+  const reg = $('#attInfoRegister');
+  if (reg) reg.addEventListener('click', () => {
+    const { date, period, subject } = _attInfoCtx;
+    if (!date || !period || !subject) return;
+    const wasRegistered = isAttRegistered(date, period, subject);
+    if (wasRegistered) {
+      if (!confirm('このコマの欠席登録を解除します（この日のこの授業の欠席データがクリアされます）。よろしいですか？')) return;
+      if (state.attendance[date] && state.attendance[date][period] && state.attendance[date][period][subject]) {
+        delete state.attendance[date][period][subject];
+        if (!Object.keys(state.attendance[date][period]).length) delete state.attendance[date][period];
+        if (!Object.keys(state.attendance[date]).length) delete state.attendance[date];
+      }
+      setAttRegistered(date, period, subject, false);
+      _attInfoDraft = {};
+      save();
+      try { renderAttend(); updateAttendBadge(); } catch(e) {}
+      closeAttInfoModal();
+      toast('登録を解除しました');
+      return;
+    }
+    const warnings = [];
+    Object.entries(_attInfoDraft).forEach(([snStr, status]) => {
+      const seatNo = parseInt(snStr);
+      const before = (countAbsencesForSubjectBySeat(subject)[seatNo]) || 0;
+      setAttStatus(date, period, subject, seatNo, status);
+      if (status === 'absent' || status === 'infirmary') {
+        const after = (countAbsencesForSubjectBySeat(subject)[seatNo]) || 0;
+        const warn = checkAbsenceThreshold(subject, after, before);
+        if (warn) warnings.push({ seat: seatNo, count: after, warn });
+      }
+    });
+    setAttRegistered(date, period, subject, true);
+    _attInfoDraft = {};
+    save();
+    try { renderAttend(); updateAttendBadge(); } catch(e) {}
+    closeAttInfoModal();
+    if (warnings.length) {
+      alert(warnings.map(w =>
+        `【警告（レベル${w.warn.level+1}）】\n${subject} No.${w.seat}: 欠席${w.count}回\n閾値=${w.warn.threshold}回\n${w.warn.message}`
+      ).join('\n\n'));
+    }
+    toast('欠席を登録しました');
+  });
 })();
 
 /* ========== 欠席データCSV出力 (学期ごとの欠席数＋累計) ========== */
@@ -6802,15 +6912,13 @@ function countAbsencesForSubjectInRangeBySeat(subject, startIso, endIso) {
   return out;
 }
 
-/* 指定授業の、期間内の実施時数（「登録」ボタンで登録済みのコマ数）。考査も含まれる */
+/* 指定授業の、期間内の実施時数（done=true のレコード数）。考査も含まれる */
 function countLessonsForSubjectInRange(subject, startIso, endIso) {
   let n = 0;
-  const reg = state.attendanceRegistered || {};
-  Object.keys(reg).forEach(k => {
-    const [date, pStr, subj] = k.split('|');
-    if (subj !== subject) return;
-    if (startIso && date < startIso) return;
-    if (endIso && date > endIso) return;
+  (state.records || []).forEach(r => {
+    if (!r.done || r.subject !== subject || !r.date || !r.period) return;
+    if (startIso && r.date < startIso) return;
+    if (endIso && r.date > endIso) return;
     n++;
   });
   return n;
