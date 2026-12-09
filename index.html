@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-title" content="教務手帳">
 <meta name="format-detection" content="telephone=no">
 <title>教務手帳</title>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
 <style>
   :root {
     --bg: #fafafa;
@@ -2107,7 +2108,7 @@
           <button class="btn secondary small" id="attAddDay">+ 任意の日に欠席登録</button>
         </div>
         <div class="field" style="align-self:flex-end;">
-          <button class="btn secondary small" id="attExport">欠席データをCSV出力</button>
+          <button class="btn secondary small" id="attExport">欠席データをExcel出力</button>
         </div>
       </div>
       <div id="attThreshWrap" class="att-thresh-wrap"></div>
@@ -2116,7 +2117,7 @@
       <div id="attResolvedWrap" class="att-warnings" style="margin-top:10px;"></div>
       <div class="help" style="margin-top:8px;">
         グリッドセル: ／＝欠席 ×＝遅刻 保＝保健室（空＝出席）。右端は欠席累計（保健室を含む）。<br>
-        CSV出力は考査期間ごとの小計と累計を、クラスごとに出席番号順で出します。Excelで開けます。
+        Excel出力は各授業を別シートに分け、学期ごとの小計と累計を出席番号順で出します。欠席数が0のセルは空欄になります。
       </div>
     </div>
   </section>
@@ -6116,8 +6117,8 @@ function updateRecAttendRegState() {
   if (!btn || !st) return;
   const registered = isAttRegistered(date, period, subject);
   const hasDraft = Object.keys(_recAttendDraft).length > 0;
-  btn.textContent = registered ? '登録解除' : '登録';
-  btn.classList.toggle('secondary', registered);
+  btn.textContent = registered ? '更新' : '登録';
+  btn.classList.remove('secondary');
   st.textContent = registered
     ? (hasDraft ? '登録済み（未保存の変更あり）' : '登録済み')
     : (hasDraft ? '未登録（「登録」で反映）' : '未登録');
@@ -6139,33 +6140,14 @@ function closeRecAttendPanel() {
     const { date, period, subject } = _recAttendCtx;
     if (!date || !period || !subject) return;
     const wasRegistered = isAttRegistered(date, period, subject);
-    if (wasRegistered) {
-      /* 登録解除: ドラフトを破棄し、state.attendance のこのコマ分も削除 */
-      if (!confirm('このコマの欠席登録を解除します（この日のこの授業の欠席データがクリアされます）。よろしいですか？')) return;
-      if (state.attendance[date] && state.attendance[date][period] && state.attendance[date][period][subject]) {
-        delete state.attendance[date][period][subject];
-        if (!Object.keys(state.attendance[date][period]).length) delete state.attendance[date][period];
-        if (!Object.keys(state.attendance[date]).length) delete state.attendance[date];
-      }
-      setAttRegistered(date, period, subject, false);
-      _recAttendDraft = {};
-      save();
-      renderRecAttendGrid(date, period, subject);
-      updateRecAttendRegState();
-      try { renderAttend(); updateAttendBadge(); } catch(e) {}
-      toast('登録を解除しました');
-      return;
-    }
-    /* 登録: ドラフトを state.attendance に反映 → 閾値チェック → 保存 */
+    /* 登録／更新: ドラフトを state.attendance に反映 → 閾値チェック → 保存 */
     const warnings = [];
     Object.entries(_recAttendDraft).forEach(([snStr, status]) => {
       const seatNo = parseInt(snStr);
-      const beforeBy = countAbsencesForSubjectBySeat(subject);
-      const before = beforeBy[seatNo] || 0;
+      const before = (countAbsencesForSubjectBySeat(subject)[seatNo]) || 0;
       setAttStatus(date, period, subject, seatNo, status);
       if (status === 'absent' || status === 'infirmary') {
-        const afterBy = countAbsencesForSubjectBySeat(subject);
-        const after = afterBy[seatNo] || 0;
+        const after = (countAbsencesForSubjectBySeat(subject)[seatNo]) || 0;
         const warn = checkAbsenceThreshold(subject, after, before);
         if (warn) warnings.push({ seat: seatNo, count: after, warn });
       }
@@ -6181,7 +6163,7 @@ function closeRecAttendPanel() {
         `【警告（レベル${w.warn.level+1}）】\n${subject} No.${w.seat}: 欠席${w.count}回\n閾値=${w.warn.threshold}回\n${w.warn.message}`
       ).join('\n\n'));
     }
-    toast('欠席を登録しました');
+    toast(wasRegistered ? '登録を更新しました' : '欠席を登録しました');
   });
 })();
 function renderRecAttendGrid(date, period, subject) {
@@ -6805,8 +6787,8 @@ function updateAttInfoRegState() {
   if (!btn || !st) return;
   const registered = isAttRegistered(date, period, subject);
   const hasDraft = Object.keys(_attInfoDraft).length > 0;
-  btn.textContent = registered ? '登録解除' : '登録';
-  btn.classList.toggle('secondary', registered);
+  btn.textContent = registered ? '更新' : '登録';
+  btn.classList.remove('secondary');
   st.textContent = registered
     ? (hasDraft ? '登録済み（未保存の変更あり）' : '登録済み')
     : (hasDraft ? '未登録（「登録」で反映）' : '未登録');
@@ -6853,21 +6835,6 @@ function renderAttInfoGrid(date, period, subject) {
     const { date, period, subject } = _attInfoCtx;
     if (!date || !period || !subject) return;
     const wasRegistered = isAttRegistered(date, period, subject);
-    if (wasRegistered) {
-      if (!confirm('このコマの欠席登録を解除します（この日のこの授業の欠席データがクリアされます）。よろしいですか？')) return;
-      if (state.attendance[date] && state.attendance[date][period] && state.attendance[date][period][subject]) {
-        delete state.attendance[date][period][subject];
-        if (!Object.keys(state.attendance[date][period]).length) delete state.attendance[date][period];
-        if (!Object.keys(state.attendance[date]).length) delete state.attendance[date];
-      }
-      setAttRegistered(date, period, subject, false);
-      _attInfoDraft = {};
-      save();
-      try { renderAttend(); updateAttendBadge(); } catch(e) {}
-      closeAttInfoModal();
-      toast('登録を解除しました');
-      return;
-    }
     const warnings = [];
     Object.entries(_attInfoDraft).forEach(([snStr, status]) => {
       const seatNo = parseInt(snStr);
@@ -6889,7 +6856,7 @@ function renderAttInfoGrid(date, period, subject) {
         `【警告（レベル${w.warn.level+1}）】\n${subject} No.${w.seat}: 欠席${w.count}回\n閾値=${w.warn.threshold}回\n${w.warn.message}`
       ).join('\n\n'));
     }
-    toast('欠席を登録しました');
+    toast(wasRegistered ? '登録を更新しました' : '欠席を登録しました');
   });
 })();
 
@@ -6926,6 +6893,10 @@ function countLessonsForSubjectInRange(subject, startIso, endIso) {
 
 function exportAttendanceCSV() {
   ensureAbsenceConfig();
+  if (typeof XLSX === 'undefined') {
+    toast('Excelライブラリ(SheetJS)の読込に失敗しました。ネットワーク接続を確認してください。');
+    return;
+  }
   const terms = getConfiguredTerms();
   const exams = (state.examPeriods || []).slice()
     .sort((a,b) => (a.end||'').localeCompare(b.end||''));
@@ -6934,36 +6905,44 @@ function exportAttendanceCSV() {
     return cfg && cfg.start && cfg.end;
   });
   if (!subjects.length) { toast('出席番号が設定された授業がありません'); return; }
-  let csv = '﻿'; /* BOM */
-  const csvEsc = s => {
-    const v = String(s == null ? '' : s);
-    return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  /* 0 は空欄 */
+  const zeroToBlank = v => (!v || v === 0) ? '' : v;
+  /* Excelのシート名は[]:*?/\\ を禁止・31文字制限 */
+  const sanitizeSheet = (nm) => {
+    let s = String(nm || 'Sheet').replace(/[\[\]:*?/\\]/g, '_');
+    if (s.length > 31) s = s.substring(0, 31);
+    return s || 'Sheet';
   };
-  const termHeaders = terms.map(t => `${t}欠席数`).join(',');
+  const wb = XLSX.utils.book_new();
+  const usedNames = new Set();
   subjects.forEach(subject => {
-    csv += `授業: ${csvEsc(subject)}\n`;
-    /* 実施時数（考査を含む）: 考査期間ごと */
+    const aoa = [];
+    /* 考査期間別 実施時数 */
     if (exams.length) {
-      csv += '考査期間別 実施時数,' + exams.map(ep => csvEsc(ep.name||'考査')).join(',') + ',累計\n';
+      const hdr = ['考査期間別 実施時数', ...exams.map(ep => ep.name || '考査'), '累計'];
       const row = [''];
-      exams.forEach(ep => row.push(countLessonsForSubjectInRange(subject, ep.start, ep.end)));
-      row.push(countLessonsForSubjectInRange(subject, null, null));
-      csv += row.join(',') + '\n';
+      exams.forEach(ep => row.push(zeroToBlank(countLessonsForSubjectInRange(subject, ep.start, ep.end))));
+      row.push(zeroToBlank(countLessonsForSubjectInRange(subject, null, null)));
+      aoa.push(hdr);
+      aoa.push(row);
+      aoa.push([]);
     }
-    /* 実施時数: 学期ごと */
+    /* 学期別 実施時数 */
     if (terms.length) {
-      csv += '学期別 実施時数,' + terms.map(t => csvEsc(t)).join(',') + ',累計\n';
+      const hdr = ['学期別 実施時数', ...terms, '累計'];
       const row = [''];
       terms.forEach(t => {
         const r = getTermDateRange(t);
-        row.push(countLessonsForSubjectInRange(subject, r.start, r.end));
+        row.push(zeroToBlank(countLessonsForSubjectInRange(subject, r.start, r.end)));
       });
-      row.push(countLessonsForSubjectInRange(subject, null, null));
-      csv += row.join(',') + '\n';
+      row.push(zeroToBlank(countLessonsForSubjectInRange(subject, null, null)));
+      aoa.push(hdr);
+      aoa.push(row);
+      aoa.push([]);
     }
-    csv += '\n';
     /* 欠席数 */
-    csv += `出席番号,${termHeaders}${termHeaders?',':''}累計欠席\n`;
+    const absHdr = ['出席番号', ...terms.map(t => `${t}欠席数`), '累計欠席'];
+    aoa.push(absHdr);
     const cfg = state.seatConfig[subject];
     const cumulative = countAbsencesForSubjectBySeat(subject);
     const perTerm = terms.map(t => {
@@ -6972,20 +6951,21 @@ function exportAttendanceCSV() {
     });
     for (let n = cfg.start; n <= cfg.end; n++) {
       const row = [n];
-      perTerm.forEach(byS => row.push(byS[n] || 0));
-      row.push(cumulative[n] || 0);
-      csv += row.join(',') + '\n';
+      perTerm.forEach(byS => row.push(zeroToBlank(byS[n] || 0)));
+      row.push(zeroToBlank(cumulative[n] || 0));
+      aoa.push(row);
     }
-    csv += '\n';
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    /* シート名の重複を避ける */
+    let sname = sanitizeSheet(subject);
+    let base = sname, i = 2;
+    while (usedNames.has(sname)) { sname = sanitizeSheet(base + '_' + i); i++; }
+    usedNames.add(sname);
+    XLSX.utils.book_append_sheet(wb, ws, sname);
   });
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `attendance_${todayStr()}.csv`;
-  document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-  toast('CSVを保存しました');
+  const fname = `attendance_${todayStr()}.xlsx`;
+  XLSX.writeFile(wb, fname);
+  toast('Excelファイルを保存しました');
 }
 
 /* ========== 設定: 出欠席管理（座席範囲＋単位数＋警告） ========== */
