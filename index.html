@@ -6709,6 +6709,18 @@ function renderAttAddGrid() {
     }
     const note = $('#attAddNote').value.trim();
     setAttMeta(date, period, subject, { examId, customExam, note });
+    /* 出席簿の列として表示されるよう done=true の授業記録を作成/更新 */
+    const existing = (state.records || []).find(r => r.date === date && r.period === period && r.subject === subject);
+    if (existing) {
+      existing.done = true;
+      existing.updated = new Date().toISOString();
+    } else {
+      state.records.push({
+        id: uid(), date, period, subject,
+        progress: '', note: '', done: true,
+        updated: new Date().toISOString()
+      });
+    }
     /* ドラフトを state.attendance に反映して閾値チェック */
     const warnings = [];
     Object.entries(_attAddDraft).forEach(([snStr, status]) => {
@@ -6905,8 +6917,9 @@ function exportAttendanceCSV() {
     return cfg && cfg.start && cfg.end;
   });
   if (!subjects.length) { toast('出席番号が設定された授業がありません'); return; }
-  /* 0 は空欄 */
-  const zeroToBlank = v => (!v || v === 0) ? '' : v;
+  /* 0 は真の空セル（null）。空文字列 "" にすると Excel 側で文字列扱いになり
+     他ブックに貼り付けたとき =A1+A2 のような式が #VALUE! になる */
+  const zeroToBlank = v => (!v || v === 0) ? null : v;
   /* Excelのシート名は[]:*?/\\ を禁止・31文字制限 */
   const sanitizeSheet = (nm) => {
     let s = String(nm || 'Sheet').replace(/[\[\]:*?/\\]/g, '_');
